@@ -31,6 +31,7 @@ public:
     static int runCmd(const std::string& cmd, std::string* outStr = nullptr, std::vector<std::string>* outVec = nullptr,
                       bool ignoreBlankLine = false, unsigned int timeoutMS = 0);
 
+#undef HANDLE /* HANDLE可能已被其他模块定义为宏, 先取消避免与本类中的类型定义冲突 */
 #ifdef _WIN32
     typedef void* HANDLE;
 #else
