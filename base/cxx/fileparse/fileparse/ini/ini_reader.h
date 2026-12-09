@@ -4,6 +4,41 @@
 namespace ini
 {
 /**
+ * @brief 变更类型
+ */
+enum class IniChangeType
+{
+    added, /* 新增 */
+    removed, /* 删除 */
+    modified /* 修改 */
+};
+
+/**
+ * @brief 节变更
+ */
+struct IniSectionChange
+{
+    std::string name; /* 节名称 */
+    IniChangeType type = IniChangeType::modified; /* 变更类型 */
+    std::string oldComment; /* 重载前节注释 */
+    std::string newComment; /* 重载后节注释 */
+};
+
+/**
+ * @brief 项变更
+ */
+struct IniItemChange
+{
+    std::string section; /* 节名称 */
+    std::string key; /* 键 */
+    IniChangeType type = IniChangeType::modified; /* 变更类型 */
+    std::string oldValue; /* 重载前值 */
+    std::string newValue; /* 重载后值 */
+    std::string oldComment; /* 重载前项注释 */
+    std::string newComment; /* 重载后项注释 */
+};
+
+/**
  * @brief INI文件查看器
  */
 class IniReader : protected IniFile
@@ -22,9 +57,12 @@ public:
     /**
      * @brief 重载文件
      * @param errorDesc [输出]错误信息
+     * @param sectionChanges [输出]重载前后变化的节注释列表(选填)
+     * @param itemChanges [输出]重载前后变化的项目及项注释列表(选填)
      * @return 0-成功, 1-文件无法打开, 2-不匹配']', 3-节名称为空, 4-节名称重复, 5-项解析出错, 6-键名称重复
      */
-    int reload(std::string& errorDesc);
+    int reload(std::string& errorDesc, std::vector<IniSectionChange>* sectionChanges = nullptr,
+               std::vector<IniItemChange>* itemChanges = nullptr);
 
     /**
      * @brief 获取节列表
