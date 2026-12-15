@@ -47,6 +47,12 @@
 
 namespace serial
 {
+#ifndef _WIN32
+/* DTR/DSR 流控接收队列高/低水位(字节) */
+static const ssize_t DTRDSR_HIGH_WATER = 2048;
+static const ssize_t DTRDSR_LOW_WATER = 512;
+#endif
+
 #ifdef _WIN32
 static std::string getPrefixPortIfNeeded(const std::string& input)
 {
@@ -175,6 +181,9 @@ SerialImpl::SerialImpl()
     , m_flowcontrol(FlowcontrolType::none)
     , m_timeout(Timeout::simpleTimeout(0))
     , m_byteTimeNS(0)
+#ifndef _WIN32
+    , m_dtrdsrDtrAsserted(false)
+#endif
 {
 }
 
@@ -355,6 +364,39 @@ void SerialImpl::setTimeout(const Timeout& timeout)
     }
 }
 
+#ifndef _WIN32
+void SerialImpl::updateDtrdsrFlowControl(ssize_t queued)
+{
+    if (!hasFlowcontrol(m_flowcontrol, FlowcontrolType::dtrdsr) || INVALID_HANDLE_VALUE == m_fd || queued < 0)
+    {
+        return;
+    }
+    bool assertDtr = m_dtrdsrDtrAsserted;
+    if (m_dtrdsrDtrAsserted && queued >= DTRDSR_HIGH_WATER)
+    {
+        assertDtr = false;
+    }
+    else if (!m_dtrdsrDtrAsserted && queued <= DTRDSR_LOW_WATER)
+    {
+        assertDtr = true;
+    }
+    if (assertDtr == m_dtrdsrDtrAsserted)
+    {
+        return;
+    }
+    int command = TIOCM_DTR;
+    if (assertDtr)
+    {
+        ioctl(m_fd, TIOCMBIS, &command);
+    }
+    else
+    {
+        ioctl(m_fd, TIOCMBIC, &command);
+    }
+    m_dtrdsrDtrAsserted = assertDtr;
+}
+#endif
+
 ssize_t SerialImpl::availableForRead()
 {
     if (INVALID_HANDLE_VALUE == m_fd)
@@ -378,6 +420,7 @@ ssize_t SerialImpl::availableForRead()
         errno = err;
         return -1;
     }
+    updateDtrdsrFlowControl(count);
     return count;
 #endif
 }
@@ -403,6 +446,10 @@ ssize_t SerialImpl::read(char* buffer, size_t size)
     }
     len = count;
 #else
+    if (availableForRead() < 0)
+    {
+        return -1; /* availableForRead 内部已关闭串口 */
+    }
     /* 计算总超时时间(单位:毫秒), 常数 + (乘数 * 请求字节数) */
     unsigned int totalTimeout = m_timeout.readTimeoutConstant + m_timeout.readTimeoutMultiplier * (unsigned int)(size);
     MillisecondTimer timeoutTimer(totalTimeout);
@@ -430,6 +477,10 @@ ssize_t SerialImpl::read(char* buffer, size_t size)
             continue;
         }
         len += count; /* 更新已读字节数 */
+        if (availableForRead() < 0)
+        {
+            return len; /* 查询失败时 availableForRead 已关闭串口 */
+        }
     }
 #endif
     return len;
@@ -460,6 +511,28 @@ ssize_t SerialImpl::write(const char* data, size_t length)
     MillisecondTimer timeoutTimer(totalTimeout);
     while (len < length)
     {
+        if (hasFlowcontrol(m_flowcontrol, FlowcontrolType::dtrdsr))
+        {
+            int dsr = getDSR();
+            while (0 == dsr)
+            {
+                if (timeoutTimer.remaining() <= 0)
+                {
+                    return len; /* 对端未就绪, 由调用方稍后重试 */
+                }
+                usleep(1000);
+                dsr = getDSR();
+            }
+            if (dsr < 0)
+            {
+                close(); /* 致命错误, 释放fd */
+                return -1;
+            }
+            if (availableForRead() < 0)
+            {
+                return len; /* 查询失败时 availableForRead 已关闭串口 */
+            }
+        }
         ssize_t count = ::write(m_fd, data + len, length - len);
         if (count > 0)
         {
@@ -651,6 +724,10 @@ void SerialImpl::setDTR(bool flag)
     {
         return;
     }
+    if (hasFlowcontrol(m_flowcontrol, FlowcontrolType::dtrdsr))
+    {
+        return; /* DTR/DSR 流控下 DTR 由流控逻辑接管 */
+    }
 #ifdef _WIN32
     if (flag)
     {
@@ -678,6 +755,10 @@ void SerialImpl::setRTS(bool flag)
     if (INVALID_HANDLE_VALUE == m_fd)
     {
         return;
+    }
+    if (hasFlowcontrol(m_flowcontrol, FlowcontrolType::rtscts))
+    {
+        return; /* RTS/CTS 流控下 RTS 由驱动接管 */
     }
 #ifdef _WIN32
     if (flag)
@@ -1050,30 +1131,22 @@ int SerialImpl::reconfig()
     default:
         return 5; /* 停止位无效 */
     }
-    /* 流控 */
-    switch (m_flowcontrol)
-    {
-    case FlowcontrolType::none:
-        dcbSerialParams.fOutxCtsFlow = false;
-        dcbSerialParams.fRtsControl = RTS_CONTROL_DISABLE;
-        dcbSerialParams.fOutX = false;
-        dcbSerialParams.fInX = false;
-        break;
-    case FlowcontrolType::software:
-        dcbSerialParams.fOutxCtsFlow = false;
-        dcbSerialParams.fRtsControl = RTS_CONTROL_DISABLE;
-        dcbSerialParams.fOutX = true;
-        dcbSerialParams.fInX = true;
-        break;
-    case FlowcontrolType::hardware:
-        dcbSerialParams.fOutxCtsFlow = true;
-        dcbSerialParams.fRtsControl = RTS_CONTROL_HANDSHAKE;
-        dcbSerialParams.fOutX = false;
-        dcbSerialParams.fInX = false;
-        break;
-    default:
-        return 6; /* 流控无效 */
-    }
+    /* 流控, 三个开关互相独立 */
+    const bool dtrdsrEnabled = hasFlowcontrol(m_flowcontrol, FlowcontrolType::dtrdsr);
+    const bool rtsctsEnabled = hasFlowcontrol(m_flowcontrol, FlowcontrolType::rtscts);
+    const bool xonxoffEnabled = hasFlowcontrol(m_flowcontrol, FlowcontrolType::xonxoff);
+    /* DTR/DSR 硬件流控: 用 DSR 控制发送, 用 DTR 握手通知对端本端接收能力 */
+    dcbSerialParams.fOutxDsrFlow = dtrdsrEnabled;
+    dcbSerialParams.fDtrControl = dtrdsrEnabled ? DTR_CONTROL_HANDSHAKE : DTR_CONTROL_ENABLE;
+    dcbSerialParams.fDsrSensitivity = false; /* 不用 DSR 门控接收, 否则对端接收缓冲满时会误丢本端应接收的数据 */
+    /* RTS/CTS 硬件流控 */
+    dcbSerialParams.fOutxCtsFlow = rtsctsEnabled;
+    dcbSerialParams.fRtsControl = rtsctsEnabled ? RTS_CONTROL_HANDSHAKE : RTS_CONTROL_DISABLE;
+    /* XON/XOFF 软件流控 */
+    dcbSerialParams.fOutX = xonxoffEnabled;
+    dcbSerialParams.fInX = xonxoffEnabled;
+    dcbSerialParams.XonChar = 0x11;
+    dcbSerialParams.XoffChar = 0x13;
     /* 使设置生效 */
     if (!SetCommState(m_fd, &dcbSerialParams))
     {
@@ -1398,26 +1471,9 @@ int SerialImpl::reconfig()
     default:
         return 5; /* 停止位无效 */
     }
-    /* 流控 */
-    bool xonxoff = false;
-    bool rtscts = false;
-    switch (m_flowcontrol)
-    {
-    case FlowcontrolType::none:
-        xonxoff = false;
-        rtscts = false;
-        break;
-    case FlowcontrolType::software:
-        xonxoff = true;
-        rtscts = false;
-        break;
-    case FlowcontrolType::hardware:
-        xonxoff = false;
-        rtscts = true;
-        break;
-    default:
-        return 6; /* 流控无效 */
-    }
+    /* 流控, 三个开关互相独立 */
+    const bool xonxoff = hasFlowcontrol(m_flowcontrol, FlowcontrolType::xonxoff);
+    const bool rtscts = hasFlowcontrol(m_flowcontrol, FlowcontrolType::rtscts);
 #ifdef IXANY
     if (xonxoff)
     {
@@ -1437,6 +1493,11 @@ int SerialImpl::reconfig()
         options.c_iflag &= (tcflag_t) ~(IXON | IXOFF);
     }
 #endif
+    if (xonxoff)
+    {
+        options.c_cc[VSTART] = 0x11; /* XON */
+        options.c_cc[VSTOP] = 0x13; /* XOFF */
+    }
 #ifdef CRTSCTS
     if (rtscts)
     {
@@ -1467,6 +1528,10 @@ int SerialImpl::reconfig()
     {
         return 7; /* 串口设置失败 */
     }
+    /* DTR/DSR 流控由软件模拟, 初始将 DTR 置位 */
+    int dtrCommand = TIOCM_DTR;
+    ioctl(m_fd, TIOCMBIS, &dtrCommand);
+    m_dtrdsrDtrAsserted = hasFlowcontrol(m_flowcontrol, FlowcontrolType::dtrdsr);
     if (isCustomBaudrate) /* 应用自定义波特率 */
     {
 #if defined(MAC_OS_X_VERSION_10_4) && (MAC_OS_X_VERSION_MIN_REQUIRED >= MAC_OS_X_VERSION_10_4) /* OSX支持 */

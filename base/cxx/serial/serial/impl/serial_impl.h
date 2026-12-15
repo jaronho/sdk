@@ -97,13 +97,13 @@ public:
     void setStopbits(const Stopbits& stopbits);
 
     /**
-     * @brief 获取流控
+     * @brief 获取流控, 返回值可由 DTR/DSR、RTS/CTS、XON/XOFF 按位组合
      * @return 流控
      */
     FlowcontrolType getFlowcontrol() const;
 
     /**
-     * @brief 设置流控
+     * @brief 设置流控, 三个开关互相独立, 可通过按位或同时启用多个
      * @param flowcontrol 流控
      */
     void setFlowcontrol(const FlowcontrolType& flowcontrol);
@@ -247,7 +247,7 @@ public:
 protected:
     /**
      * @brief 重新配置
-     * @return 0-成功,1-串口未打开,2-获取串口状态错误,3-数据位无效,4-校验位无效,5-停止位无效,6-流控无效,7-串口设置失败,8-超时设置失败(Windows)|自定义波特率设置失败(POSIX)
+     * @return 0-成功,1-串口未打开,2-获取串口状态错误,3-数据位无效,4-校验位无效,5-停止位无效,7-串口设置失败,8-超时设置失败(Windows)|自定义波特率设置失败(POSIX)
      */
     int reconfig();
 
@@ -266,5 +266,14 @@ private:
     FlowcontrolType m_flowcontrol; /* 流控 */
     Timeout m_timeout; /* 读操作超时 */
     unsigned int m_byteTimeNS; /* 读/写单个字节时间(单位:纳秒) */
+#ifndef _WIN32
+    bool m_dtrdsrDtrAsserted; /* DTR/DSR 流控下 DTR 当前是否已置位 */
+
+    /**
+     * @brief 根据接收队列长度更新 DTR/DSR 流控的 DTR 状态(仅 POSIX, Windows 由驱动自动完成)
+     * @param queued 当前驱动接收队列中待读取的字节数
+     */
+    void updateDtrdsrFlowControl(ssize_t queued);
+#endif
 };
 } // namespace serial

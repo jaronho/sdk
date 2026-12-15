@@ -94,14 +94,60 @@ enum class Stopbits
 };
 
 /**
- * @brief 流控
+ * @brief 流控, 三个开关可独立组合
  */
-enum class FlowcontrolType
+enum class FlowcontrolType : unsigned int
 {
-    none, /* 无流控 */
-    software, /* 软件流控 */
-    hardware /* 硬件流控 */
+    none = 0, /* 无流控 */
+    dtrdsr = 1u << 0, /* DTR/DSR(硬件流控) */
+    rtscts = 1u << 1, /* RTS/CTS(硬件流控) */
+    xonxoff = 1u << 2 /* XON/XOFF(软件流控) */
 };
+
+/**
+ * @brief 组合两个流控
+ * @param lhs 流控1
+ * @param rhs 流控2
+ * @return 组合后的流控
+ */
+inline FlowcontrolType operator|(FlowcontrolType lhs, FlowcontrolType rhs)
+{
+    return (FlowcontrolType)((unsigned int)lhs | (unsigned int)rhs);
+}
+
+/**
+ * @brief 取两个流控的交集
+ * @param lhs 流控1
+ * @param rhs 流控2
+ * @return 交集流控
+ */
+inline FlowcontrolType operator&(FlowcontrolType lhs, FlowcontrolType rhs)
+{
+    return (FlowcontrolType)((unsigned int)lhs & (unsigned int)rhs);
+}
+
+/**
+ * @brief 追加流控
+ * @param lhs 原流控
+ * @param rhs 待追加的流控
+ * @return 追加后的流控
+ */
+inline FlowcontrolType& operator|=(FlowcontrolType& lhs, FlowcontrolType rhs)
+{
+    lhs = lhs | rhs;
+    return lhs;
+}
+
+/**
+ * @brief 判断是否启用了指定流控
+ * @param flowcontrol 当前流控
+ * @param flag 待判断的流控
+ * @return true-已启用, false-未启用
+ */
+inline bool hasFlowcontrol(FlowcontrolType flowcontrol, FlowcontrolType flag)
+{
+    return FlowcontrolType::none != (flowcontrol & flag);
+}
 
 /**
  * @brief 串口设备端口描述信息

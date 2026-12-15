@@ -100,13 +100,13 @@ public:
     void setStopbits(const Stopbits& stopbits);
 
     /**
-     * @brief 获取流控
+     * @brief 获取流控, 返回值可由 DTR/DSR、RTS/CTS、XON/XOFF 按位组合
      * @return 流控
      */
     FlowcontrolType getFlowcontrol();
 
     /**
-     * @brief 设置流控
+     * @brief 设置流控, 三个开关互相独立, 可通过按位或同时启用多个, 例如: FlowcontrolType::rtscts | FlowcontrolType::xonxoff
      * @param flowcontrol 流控
      */
     void setFlowcontrol(const FlowcontrolType& flowcontrol);
@@ -252,6 +252,7 @@ public:
      *        1. 硬件握手, 配合DSR信号建立可靠通信链路;
      *        2. 设备控制, 控制modem挂线/摘机, 或外部设备电源管理;
      *        3. 半双工通信, 触发对端设备进入接收/发送模式切换;
+     *        注意: 启用 DTR/DSR 流控后 DTR 由流控逻辑自动控制, 手动设置无效;
      * @param flag 信号状态, 值: true-激活信号(向对端表示本设备已就绪), false-关闭信号(通常会导致对端设备挂起或断开连接)
      */
     void setDTR(bool flag);
@@ -262,6 +263,7 @@ public:
      *        1. 硬件流控, 防止高速传输时接收方缓冲区溢出;
      *        2. 半双工通信, 控制RS-485收发器的发送/接收模式切换;
      *        3. 通用GPIO, 作为可编程输出信号控制外部设备;
+     *        注意: 启用 RTS/CTS 流控后 RTS 由驱动自动控制, 手动设置无效;
      * @param flag 信号状态, 值: true-激活信号(请求发送数据, 对端CTS有效时可立即发送), false-关闭信号(暂停数据发送请求)
      */
     void setRTS(bool flag);

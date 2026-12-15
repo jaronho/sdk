@@ -207,18 +207,24 @@ void openSerial(const std::string& port, unsigned long baudrate, const serial::D
         printf("停止位: 2\n");
         break;
     }
-    switch (flowcontrol)
+    printf("流  控: ");
+    bool hasFlow = false;
+    if (serial::hasFlowcontrol(flowcontrol, serial::FlowcontrolType::dtrdsr))
     {
-    case serial::FlowcontrolType::none:
-        printf("流  控: None\n");
-        break;
-    case serial::FlowcontrolType::software:
-        printf("流  控: Software\n");
-        break;
-    case serial::FlowcontrolType::hardware:
-        printf("流  控: Hardware\n");
-        break;
+        printf("DTR/DSR ");
+        hasFlow = true;
     }
+    if (serial::hasFlowcontrol(flowcontrol, serial::FlowcontrolType::rtscts))
+    {
+        printf("RTS/CTS ");
+        hasFlow = true;
+    }
+    if (serial::hasFlowcontrol(flowcontrol, serial::FlowcontrolType::xonxoff))
+    {
+        printf("XON/XOFF ");
+        hasFlow = true;
+    }
+    printf("%s\n", hasFlow ? "" : "None");
     if (1 == crlf)
     {
         printf("结束符: CR(0x0D 回车)\n");
@@ -441,7 +447,7 @@ int main(int argc, char** argv)
     printf("** [-data 数据位]      数据位(选填), 值: [5, 6, 7, 8], 默认: 8.                                            **\n");
     printf("** [-parity 校验位]    校验位(选填), 值: [None: N|n, Even: E|e, Odd: O|o, Mark: M|m, Space: S|s], 默认: N. **\n");
     printf("** [-stop 停止位]      停止位(选填), 值: [1, 1.5, 2], 默认: 1.                                             **\n");
-    printf("** [-flow 流控]        流控(选填), 值: [None: N|n, Software: S|s, Hardware: H|h], 默认: N.                 **\n");
+    printf("** [-flow 流控]        流控(选填), 可组合, 值: [N: 无, D: DTR/DSR, R: RTS/CTS, X: XON/XOFF], 默认: N.      **\n");
     printf("** [-crlf 结束符]      发送结束符(选填), 值: [0: 无, 1: CR(回车), 2: LF(换行), 3: CRLF(回车换行)], 默认: 0.**\n");
     printf("** [--list]            显示所有串口, 默认: 不显示.                                                         **\n");
     printf("** [--time]            显示发送/接收数据时间(选填), 默认: 不显示.                                          **\n");
@@ -649,21 +655,39 @@ int main(int argc, char** argv)
                     --i;
                     errorStr += "错误: 流控 -flow 缺少参数\n";
                 }
-                else if (0 == val.compare("N") || 0 == val.compare("n"))
-                {
-                    flowcontrol = serial::FlowcontrolType::none;
-                }
-                else if (0 == val.compare("S") || 0 == val.compare("s"))
-                {
-                    flowcontrol = serial::FlowcontrolType::software;
-                }
-                else if (0 == val.compare("H") || 0 == val.compare("h"))
-                {
-                    flowcontrol = serial::FlowcontrolType::hardware;
-                }
                 else
                 {
-                    errorStr += "错误: 流控 " + val + " 无效.\n";
+                    flowcontrol = serial::FlowcontrolType::none;
+                    bool invalid = false;
+                    for (char c : val)
+                    {
+                        switch (c)
+                        {
+                        case 'D':
+                        case 'd':
+                            flowcontrol |= serial::FlowcontrolType::dtrdsr;
+                            break;
+                        case 'R':
+                        case 'r':
+                            flowcontrol |= serial::FlowcontrolType::rtscts;
+                            break;
+                        case 'X':
+                        case 'x':
+                            flowcontrol |= serial::FlowcontrolType::xonxoff;
+                            break;
+                        case 'N':
+                        case 'n':
+                            break;
+                        default:
+                            invalid = true;
+                            break;
+                        }
+                    }
+                    if (invalid)
+                    {
+                        flowcontrol = serial::FlowcontrolType::none;
+                        errorStr += "错误: 流控 " + val + " 无效.\n";
+                    }
                 }
             }
         }
