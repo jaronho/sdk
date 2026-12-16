@@ -247,9 +247,18 @@ public:
 protected:
     /**
      * @brief 重新配置
-     * @return 0-成功,1-串口未打开,2-获取串口状态错误,3-数据位无效,4-校验位无效,5-停止位无效,7-串口设置失败,8-超时设置失败(Windows)|自定义波特率设置失败(POSIX)
+     * @param initPhase 是否为打开端口后的首次配置(仅POSIX生效): true-首次(open调用), 清除接收缓冲; false-热切换(setXxx调用), 不清缓冲以免丢弃未读数据。Windows忽略此参数
+     * @return 0-成功;
+     *         1-串口未打开;
+     *         2-获取串口状态失败(Windows:GetCommState; POSIX:tcgetattr);
+     *         3-数据位无效;
+     *         4-校验位无效(注:POSIX下若平台无CMSPAR,MARK/SPACE也返回4);
+     *         5-停止位无效;
+     *         6-流控无效;
+     *         7-串口设置失败(Windows:SetCommState; POSIX:tcsetattr);
+     *         8-Windows: 超时设置失败(SetCommTimeouts); POSIX: 自定义波特率设置失败(ioctl)
      */
-    int reconfig();
+    int reconfig(bool initPhase = false);
 
 private:
 #ifdef _WIN32
@@ -266,6 +275,8 @@ private:
     FlowcontrolType m_flowcontrol; /* 流控 */
     Timeout m_timeout; /* 读操作超时 */
     unsigned int m_byteTimeNS; /* 读/写单个字节时间(单位:纳秒) */
+    bool m_dtrLevel; /* 用户期望的DTR电平, true-高, false-低 */
+    bool m_rtsLevel; /* 用户期望的RTS电平, true-高, false-低 */
 #ifndef _WIN32
     bool m_dtrdsrDtrAsserted; /* DTR/DSR 流控下 DTR 当前是否已置位 */
 

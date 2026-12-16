@@ -181,6 +181,8 @@ SerialImpl::SerialImpl()
     , m_flowcontrol(FlowcontrolType::none)
     , m_timeout(Timeout::simpleTimeout(0))
     , m_byteTimeNS(0)
+    , m_dtrLevel(true)
+    , m_rtsLevel(false)
 #ifndef _WIN32
     , m_dtrdsrDtrAsserted(false)
 #endif
@@ -225,7 +227,7 @@ int SerialImpl::open()
         return 2;
     }
 #endif
-    if (0 != reconfig())
+    if (0 != reconfig(true)) /* 首次打开: 清缓冲 + 初始化信号线电平 */
     {
 #ifdef _WIN32
         CloseHandle(m_fd);
@@ -728,6 +730,7 @@ void SerialImpl::setDTR(bool flag)
     {
         return; /* DTR/DSR 流控下 DTR 由流控逻辑接管 */
     }
+    m_dtrLevel = flag; /* 记录用户期望电平, 供热切换恢复 */
 #ifdef _WIN32
     if (flag)
     {
@@ -760,6 +763,7 @@ void SerialImpl::setRTS(bool flag)
     {
         return; /* RTS/CTS 流控下 RTS 由驱动接管 */
     }
+    m_rtsLevel = flag; /* 记录用户期望电平, 供热切换恢复 */
 #ifdef _WIN32
     if (flag)
     {
@@ -919,7 +923,7 @@ bool SerialImpl::waitForChange()
 }
 
 #ifdef _WIN32
-int SerialImpl::reconfig()
+int SerialImpl::reconfig(bool initPhase)
 {
     if (INVALID_HANDLE_VALUE == m_fd)
     {
@@ -1132,16 +1136,28 @@ int SerialImpl::reconfig()
         return 5; /* 停止位无效 */
     }
     /* 流控, 三个开关互相独立 */
+    /* 流控有效性: 三个开关可独立组合, 含其它保留位则为无效 */
+    const unsigned int validFlowMask = (unsigned int)FlowcontrolType::dtrdsr |
+                                       (unsigned int)FlowcontrolType::rtscts |
+                                       (unsigned int)FlowcontrolType::xonxoff;
+    if ((unsigned int)m_flowcontrol & ~validFlowMask)
+    {
+        return 6; /* 流控无效 */
+    }
     const bool dtrdsrEnabled = hasFlowcontrol(m_flowcontrol, FlowcontrolType::dtrdsr);
     const bool rtsctsEnabled = hasFlowcontrol(m_flowcontrol, FlowcontrolType::rtscts);
     const bool xonxoffEnabled = hasFlowcontrol(m_flowcontrol, FlowcontrolType::xonxoff);
     /* DTR/DSR 硬件流控: 用 DSR 控制发送, 用 DTR 握手通知对端本端接收能力 */
     dcbSerialParams.fOutxDsrFlow = dtrdsrEnabled;
-    dcbSerialParams.fDtrControl = dtrdsrEnabled ? DTR_CONTROL_HANDSHAKE : DTR_CONTROL_ENABLE;
+    /* 非流控时尊重用户setDTR的电平, 避免热切换覆盖 */
+    dcbSerialParams.fDtrControl = dtrdsrEnabled ? DTR_CONTROL_HANDSHAKE
+                                               : (m_dtrLevel ? DTR_CONTROL_ENABLE : DTR_CONTROL_DISABLE);
     dcbSerialParams.fDsrSensitivity = false; /* 不用 DSR 门控接收, 否则对端接收缓冲满时会误丢本端应接收的数据 */
     /* RTS/CTS 硬件流控 */
     dcbSerialParams.fOutxCtsFlow = rtsctsEnabled;
-    dcbSerialParams.fRtsControl = rtsctsEnabled ? RTS_CONTROL_HANDSHAKE : RTS_CONTROL_DISABLE;
+    /* 非流控时尊重用户setRTS的电平, 默认低(电平与POSIX对称) */
+    dcbSerialParams.fRtsControl = rtsctsEnabled ? RTS_CONTROL_HANDSHAKE
+                                               : (m_rtsLevel ? RTS_CONTROL_ENABLE : RTS_CONTROL_DISABLE);
     /* XON/XOFF 软件流控 */
     dcbSerialParams.fOutX = xonxoffEnabled;
     dcbSerialParams.fInX = xonxoffEnabled;
@@ -1177,7 +1193,7 @@ int SerialImpl::reconfig()
     return 0;
 }
 #else
-int SerialImpl::reconfig()
+int SerialImpl::reconfig(bool initPhase)
 {
     if (INVALID_HANDLE_VALUE == m_fd)
     {
@@ -1472,6 +1488,14 @@ int SerialImpl::reconfig()
         return 5; /* 停止位无效 */
     }
     /* 流控, 三个开关互相独立 */
+    /* 流控有效性: 三个开关可独立组合, 含其它保留位则为无效 */
+    const unsigned int validFlowMask = (unsigned int)FlowcontrolType::dtrdsr |
+                                       (unsigned int)FlowcontrolType::rtscts |
+                                       (unsigned int)FlowcontrolType::xonxoff;
+    if ((unsigned int)m_flowcontrol & ~validFlowMask)
+    {
+        return 6; /* 流控无效 */
+    }
     const bool xonxoff = hasFlowcontrol(m_flowcontrol, FlowcontrolType::xonxoff);
     const bool rtscts = hasFlowcontrol(m_flowcontrol, FlowcontrolType::rtscts);
 #ifdef IXANY
@@ -1523,15 +1547,35 @@ int SerialImpl::reconfig()
     options.c_cc[VMIN] = 0; /* 非规范模式读取时的超时时间(单位:百毫秒) */
     options.c_cc[VTIME] = 0; /* 非规范模式读取时的最小字符数 */
     /* 使设置生效 */
-    tcflush(m_fd, TCIFLUSH);
+    /* 仅首次打开时清接收缓冲; 热切换不得丢弃已收到未读的数据 */
+    if (initPhase)
+    {
+        tcflush(m_fd, TCIFLUSH);
+    }
     if (-1 == tcsetattr(m_fd, TCSANOW, &options))
     {
         return 7; /* 串口设置失败 */
     }
-    /* DTR/DSR 流控由软件模拟, 初始将 DTR 置位 */
-    int dtrCommand = TIOCM_DTR;
-    ioctl(m_fd, TIOCMBIS, &dtrCommand);
-    m_dtrdsrDtrAsserted = hasFlowcontrol(m_flowcontrol, FlowcontrolType::dtrdsr);
+    /* DTR: dtrdsr 流控下由软件接管并置位; 否则按用户期望电平 */
+    if (hasFlowcontrol(m_flowcontrol, FlowcontrolType::dtrdsr))
+    {
+        int dtrCommand = TIOCM_DTR;
+        ioctl(m_fd, TIOCMBIS, &dtrCommand);
+        m_dtrdsrDtrAsserted = true;
+    }
+    else
+    {
+        m_dtrdsrDtrAsserted = false;
+        /* 首次打开时用默认高电平初始化; 热切换时按用户记录恢复 */
+        int dtrCommand = TIOCM_DTR;
+        ioctl(m_fd, m_dtrLevel ? TIOCMBIS : TIOCMBIC, &dtrCommand);
+    }
+    /* RTS: 首次打开默认拉低(与Windows对称); rtscts流控下交给驱动 */
+    if (!hasFlowcontrol(m_flowcontrol, FlowcontrolType::rtscts))
+    {
+        int rtsCommand = TIOCM_RTS;
+        ioctl(m_fd, m_rtsLevel ? TIOCMBIS : TIOCMBIC, &rtsCommand);
+    }
     if (isCustomBaudrate) /* 应用自定义波特率 */
     {
 #if defined(MAC_OS_X_VERSION_10_4) && (MAC_OS_X_VERSION_MIN_REQUIRED >= MAC_OS_X_VERSION_10_4) /* OSX支持 */
